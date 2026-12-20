@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -51,7 +52,7 @@ def repo_copy(tmp_path: Path) -> Path:
 
 def _bump_core(root: Path, version: str) -> None:
     init = root / "packages/uni-plat-kit-core/src/uni_plat_kit_core/__init__.py"
-    init.write_text(init.read_text().replace('__version__ = "0.1.0"', f'__version__ = "{version}"'))
+    init.write_text(re.sub(r'__version__ = "[^"]*"', f'__version__ = "{version}"', init.read_text()))
     manifest = json.loads((root / ".release-please-manifest.json").read_text())
     manifest["packages/uni-plat-kit-core"] = version
     (root / ".release-please-manifest.json").write_text(json.dumps(manifest))
@@ -73,7 +74,7 @@ def test_core_patch_bump_keeps_pins(repo_copy: Path) -> None:
 
 def test_hand_edited_version_is_caught(repo_copy: Path) -> None:
     init = repo_copy / "packages/uni-plat-kit/src/uni_plat_kit/__init__.py"
-    init.write_text(init.read_text().replace('"0.1.0"', '"0.1.1"'))
+    init.write_text(re.sub(r'__version__ = "[^"]*"', '__version__ = "9.9.9"', init.read_text()))
     assert any("never edit one by hand" in p for p in cv.check(repo_copy))
 
 
@@ -84,17 +85,16 @@ def test_unregistered_package_is_caught(repo_copy: Path) -> None:
     assert any("missing from release-please-config.json" in p for p in cv.check(repo_copy))
 
 
-@pytest.mark.parametrize(
-    ("tag", "package"),
-    [
-        ("uni-plat-kit-core-v0.1.0", "uni-plat-kit-core"),
-        ("uni-plat-kit-testing-v0.1.0", "uni-plat-kit-testing"),
-        ("uni-plat-kit-v0.1.0", "uni-plat-kit"),
-    ],
-)
-def test_resolve_tag(tag: str, package: str) -> None:
-    p = cv.resolve_tag(tag, REPO)
-    assert p.name == package and p.version == "0.1.0" and p.dist == package.replace("-", "_")
+def _released(path: str) -> str:
+    """The version the manifest records for ``packages/<path>`` (what the tree is at)."""
+    return str(json.loads((REPO / ".release-please-manifest.json").read_text())[f"packages/{path}"])
+
+
+@pytest.mark.parametrize("package", ["uni-plat-kit-core", "uni-plat-kit-testing", "uni-plat-kit"])
+def test_resolve_tag(package: str) -> None:
+    version = _released(package)
+    p = cv.resolve_tag(f"{package}-v{version}", REPO)
+    assert p.name == package and p.version == version and p.dist == package.replace("-", "_")
 
 
 @pytest.mark.parametrize(
