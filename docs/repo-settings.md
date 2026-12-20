@@ -141,9 +141,8 @@ environment**: PyPI allows only one pending publisher per (repository, workflow,
 The `release` workflow builds and uploads only the tagged package, so each run uses exactly one environment
 and one publisher.
 
-> **Status 2026-12-20:** a first attempt with one shared `pypi` environment added only `uni-plat-kit-core`
-> (env `pypi`); PyPI refused the second. Switched to one environment per package (this section); the
-> pending publishers are being re-created to match. All three names were still free (PyPI 404) on 2026-12-20.
+> **Status 2026-12-20:** all three pending publishers exist on PyPI with the environments above (the earlier shared-`pypi`
+> publisher was removed). Names are not reserved until the first upload; all three were still free (PyPI 404).
 
 ## 8. Checklist
 
