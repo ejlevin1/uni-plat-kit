@@ -23,7 +23,9 @@ sudo ~/.local/bin/upk volume undo ~/work-dir.noindex
 Every command takes `--dry-run`; `plan`, `verify` and `status` also take `--json`. Commands that
 need root (`move`, `undo`) say `[requires sudo]` in their help and print the exact `sudo` line to
 re-run; nothing inside ever calls `sudo` itself. The original folder is always kept as
-`_<basename>` and `undo` restores it.
+`_<basename>` and `undo` restores it. The new volume is excluded from Time Machine by default
+(`tmutil addexclusion -v`, which lives with the volume across remounts); `--no-tm-exclude` keeps
+it in backups, and `verify`/`status` show the state.
 
 Full documentation, safety notes and the privilege model:
 <https://github.com/ejlevin1/uni-plat-kit#readme>. MIT licensed.

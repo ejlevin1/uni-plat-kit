@@ -64,15 +64,20 @@ instead of run. `plan`, `verify` and `status` also take `--json`.
 2. **Create the volume.** Runs `diskutil apfs addVolume <container> APFS <NAME> -quota <SIZE>`,
    writes `.fseventsd/no_log`, runs `mdutil -i off` and chowns the volume to you.
 3. **Remount.** `no_log` is only read at mount time.
-4. **Time Machine exclusion,** only with `--tm-exclude`.
-5. **Copy.** Uses `ditto`, or Homebrew rsync 3 with `--copier rsync`. A sha256 tree compare must
+4. **Copy.** Uses `ditto`, or Homebrew rsync 3 with `--copier rsync`. A sha256 tree compare must
    then show 0 differences.
-6. **Rename** SRC to `_<basename>`. That copy is kept; you delete it yourself.
-7. **Connect.**
+5. **Rename** SRC to `_<basename>`. That copy is kept; you delete it yourself.
+6. **Connect.**
    - `--mode mount` (default) mounts the volume at SRC. It adds an `/etc/fstab` line by volume
      UUID, tagged `# uni-plat-kit:<NAME>`, after backing up the file. It then checks that a
      plain `diskutil mount` lands at SRC.
    - `--mode symlink` links SRC to `/Volumes/<NAME>` instead.
+7. **Exclude the volume from Time Machine** (on by default; `--no-tm-exclude` skips it). After
+   the final mount it runs `tmutil addexclusion -v <mount>`. These are cache and work volumes
+   that can be rebuilt; backing them up makes Time Machine copy gigabytes of churn every hour.
+   The exclusion lives with the volume (by volume, not by path), so it survives remounts and
+   mount-point changes. A volume that is already excluded is skipped. If `tmutil` fails or is
+   not permitted, `move` prints a warning and the command to run by hand; the move still succeeds.
 8. **Re-verify** through SRC and run the watch probe.
 9. **Save state** in `~/.config/uni-plat-kit/volume-state.json`.
 
@@ -89,10 +94,13 @@ If a step fails, the error says how to resume (re-run the same command) or undo.
   `# uni-plat-kit:<NAME>` are ever touched; `undo` removes them.
 - **The volume shares the container's free space;** the quota is the only bound. Pick one
   that leaves room for the rest of the disk.
-- **FileVault/encryption, Time Machine and backups:** `plan` reports encryption; Time Machine
-  exclusion happens only with `--tm-exclude`. Content on the new volume is not in Spotlight.
-- **Undo:** `sudo … volume undo <SRC>` unmounts, drops the fstab line and restores
-  `_<basename>`; the volume is kept unless `--delete-volume`.
+- **FileVault/encryption, Time Machine and backups:** `plan` reports encryption. The new volume
+  is **excluded from Time Machine by default**; pass `--no-tm-exclude` if its content must be
+  backed up. `verify` and `status` show the state (✓ excluded, or ⚠ included with the
+  `sudo tmutil addexclusion -v <mount>` fix). Content on the new volume is not in Spotlight.
+- **Undo:** `sudo … volume undo <SRC>` removes the Time Machine exclusion (fine if it is already
+  gone), unmounts, drops the fstab line and restores `_<basename>`; the volume is kept unless
+  `--delete-volume`.
 
 ## The privileged-command model
 
@@ -113,7 +121,7 @@ password once, and the code inside never calls `sudo`.
   reaches root helpers only through a dry-run `Ctx` is marked `@dry_run_only`, as `plan` is.
 
 Inside a privileged command only the root-only primitives run as root (`diskutil`, the
-`.fseventsd/no_log` write, `mdutil`, `chown`, `tmutil addexclusion -v`, the `/etc/fstab` backup
+`.fseventsd/no_log` write, `mdutil`, `chown`, `tmutil addexclusion/removeexclusion -v`, the `/etc/fstab` backup
 and install, and `lsof`, which as root sees every process). Everything else runs as the invoking
 user: `Ctx.mut` without `root=True` spawns children with the user's uid/gid/groups (the `ditto`
 copy, unless `--sudo-copy`); renames, mkdir and symlinks go through `Ctx.act`; the sha256

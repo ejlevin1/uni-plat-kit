@@ -38,7 +38,7 @@ def tune(dry_run: DryRun = False) -> None:
 
 | runs as root | runs as the invoking user |
 |---|---|
-| `ctx.mut(argv, root=True)`: diskutil, `.fseventsd/no_log`, mdutil, chown, `tmutil -v`, `/etc/fstab` backup + install, `lsof` (sees all processes) | `ctx.mut(argv)` without `root` (spawned with the user's uid/gid/groups/HOME), e.g. `ditto`; `ctx.act(...)` (renames, mkdir, symlinks); code inside `with as_invoking_user():` (verification, probe, state writes) |
+| `ctx.mut(argv, root=True)`: diskutil, `.fseventsd/no_log`, mdutil, chown, `tmutil add/removeexclusion -v` (failures only warn), `/etc/fstab` backup + install, `lsof` (sees all processes) | `ctx.mut(argv)` without `root` (spawned with the user's uid/gid/groups/HOME), e.g. `ditto`; `ctx.act(...)` (renames, mkdir, symlinks); code inside `with as_invoking_user():` (verification, probe, state writes) |
 
 - `invoking_user()` resolves the person from `SUDO_UID`/`SUDO_GID` via the password database —
   never from `HOME` or `SUDO_USER` alone.

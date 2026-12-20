@@ -11,13 +11,15 @@ Flow of ``move`` (each step checks itself; failures say how to resume or undo):
    name is free, the container has space, SRC fits the quota (warn > 80%).
 2. ``diskutil apfs addVolume <container> APFS <NAME> -quota <SIZE>``; ``no_log``; ``mdutil -i
    off``; chown; 3. remount (no_log is only read at mount: a volume keeps logging until remounted).
-4. optional Time Machine exclusion.
-5. copy with ``ditto`` (xattrs, ACLs, resource forks, flags; or Homebrew rsync 3 via
+4. copy with ``ditto`` (xattrs, ACLs, resource forks, flags; or Homebrew rsync 3 via
    ``--copier rsync``), then a sha256 tree compare that must show 0 differences.
-6. rename SRC -> ``_<basename>`` (kept; this tool never deletes it).
-7. connect: ``--mode mount`` (default) mounts the volume *at* SRC and adds an fstab line by
+5. rename SRC -> ``_<basename>`` (kept; this tool never deletes it).
+6. connect: ``--mode mount`` (default) mounts the volume *at* SRC and adds an fstab line by
    volume UUID (``# uni-plat-kit:<NAME>``), then checks a plain ``diskutil mount <dev>``
    lands at SRC; ``--mode symlink`` links SRC -> /Volumes/<NAME>.
+7. Time Machine exclusion of the whole volume (default; ``--no-tm-exclude`` skips it):
+   ``tmutil addexclusion -v <mount>`` after the final mount. It is sticky: it lives with the
+   volume across remounts. Skipped if already excluded; a tmutil failure only warns.
 8. re-verify content through SRC and run the watch probe there. 9. state + summary.
 
 ``move`` and ``undo`` are ``@privileged``: run them with ``sudo`` (``--dry-run`` works without).
@@ -512,17 +514,30 @@ def move_flow(
         save_entry(ctx, f.name, phase="prepared")
     else:
         ctx.say("[green]✓[/green] no_log + indexing-off already applied and remounted")
-    if tm_exclude:
-        apfs.tm_exclude(ctx, vol)
     if f.resumed:
         ctx.say(f"[green]✓[/green] {f.backup} exists: copy + rename already done")
     else:
         step_copy(ctx, f, vol, copier, sudo_copy)
         step_rename(ctx, f, force_open, lsof_timeout)
     step_connect(ctx, f, vol)
+    if tm_exclude:
+        apfs.tm_exclude(ctx, final_mount_point(f, vol))
     step_final_verify(ctx, f, probe_timeout)
     save_entry(ctx, f.name, phase="done", moved_at=datetime.now(UTC).isoformat(timespec="seconds"))
     return vol
+
+
+def final_mount_point(f: Facts, vol: Vol) -> str:
+    """Where the volume ends up mounted: SRC in mount mode, /Volumes/<NAME> in symlink mode."""
+    return vol.default_mp if f.mode == "symlink" else str(f.src)
+
+
+def tm_fix_command(mp: str) -> str:
+    return f"sudo tmutil addexclusion -v {mp}"
+
+
+def tm_label(excluded: bool | None) -> str:
+    return {True: "✓ excluded", False: "⚠ included", None: "? unknown"}[excluded]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -589,7 +604,14 @@ QuotaOpt = Annotated[str, typer.Option("--quota", help="Volume quota, e.g. 120g 
 ModeOpt = Annotated[str, typer.Option("--mode", help="mount (default) or symlink")]
 ContainerOpt = Annotated[str | None, typer.Option("--container", help="APFS container (default: SRC's)")]
 LsofTimeout = Annotated[float, typer.Option("--lsof-timeout", help="Seconds for lsof +D")]
-TmExclude = Annotated[bool, typer.Option("--tm-exclude", help="Add a Time Machine exclusion")]
+TmExclude = Annotated[
+    bool,
+    typer.Option(
+        "--tm-exclude/--no-tm-exclude",
+        help="Exclude the whole volume from Time Machine (tmutil addexclusion -v, sticky: it lives with "
+        "the volume). On by default: these volumes hold rebuildable cache/work data. A tmutil failure only warns.",
+    ),
+]
 DryRun = Annotated[
     bool, typer.Option("--dry-run", help="Run read-only checks; print mutating commands instead of running them.")
 ]
@@ -611,7 +633,7 @@ def plan(
     quota: QuotaOpt,
     container: ContainerOpt = None,
     mode: ModeOpt = "mount",
-    tm_exclude: TmExclude = False,
+    tm_exclude: TmExclude = True,
     lsof_timeout: LsofTimeout = 60,
     dry_run: DryRun = False,
     json_out: JsonOut = False,
@@ -658,7 +680,7 @@ def move(
     mode: ModeOpt = "mount",
     container: ContainerOpt = None,
     yes: Yes = False,
-    tm_exclude: TmExclude = False,
+    tm_exclude: TmExclude = True,
     force_open: Annotated[bool, typer.Option(help="Proceed with open files")] = False,
     copier: Annotated[str, typer.Option(help="ditto (default) or rsync (Homebrew 3.x)")] = "ditto",
     sudo_copy: Annotated[bool, typer.Option(help="Copy as root (files owned by others)")] = False,
@@ -717,8 +739,8 @@ def verify(
         raise fail(StepError(f"no managed volume for {src} in {state_path()}"))
     checks: list[dict[str, Any]] = []
 
-    def add(check: str, ok: bool | None, detail: str = "") -> None:
-        checks.append({"check": check, "ok": ok, "detail": detail})
+    def add(check: str, ok: bool | None, detail: str = "", *, warn: bool = False) -> None:
+        checks.append({"check": check, "ok": ok, "detail": detail, **({"warn": True} if warn else {})})
 
     vol = vol_from_entry(e)
     add("volume exists", vol is not None, vol.dev if vol else "")
@@ -734,6 +756,11 @@ def verify(
         nl = apfs.no_log_present(mp)
         add("no_log", nl, "unknown (needs sudo)" if nl is None else "")
         add("indexing off", apfs.indexing_off(mp))
+        tm = apfs.tm_excluded(mp)
+        if tm is False:  # a warning, not a failure: the volume works, it is just backed up
+            add("Time Machine excluded", False, f"included in backups; fix: {tm_fix_command(mp)}", warn=True)
+        else:
+            add("Time Machine excluded", tm, "" if tm else "unknown (tmutil isexcluded failed)")
     backup = Path(e.get("backup", backup_path(src)))
     if not no_content:
         if not backup.is_dir():
@@ -748,13 +775,14 @@ def verify(
                 if diffs
                 else f"identical: {a.files} files, {human_bytes(a.total_bytes)}",
             )
-    failed = any(c["ok"] is False for c in checks)
+    failed = any(c["ok"] is False and not c.get("warn") for c in checks)
     if json_out:
         console.print_json(json.dumps({"src": str(src), "name": e["name"], "ok": not failed, "checks": checks}))
     else:
         mark = {True: "[green]✓[/green]", False: "[red]✗[/red]", None: "[yellow]?[/yellow]"}
         for c in checks:
-            console.print(f"{mark[c['ok']]} {c['check']}  [dim]{c['detail']}[/dim]")
+            m = "[yellow]⚠[/yellow]" if c.get("warn") else mark[c["ok"]]
+            console.print(f"{m} {c['check']}  [dim]{c['detail']}[/dim]", soft_wrap=True)
     if failed:
         raise typer.Exit(1)
 
@@ -800,7 +828,8 @@ def undo(
     yes: Yes = False,
     dry_run: DryRun = False,
 ) -> None:
-    """Unmount, drop our fstab line, restore _<basename> -> SRC; keep the volume.
+    """Remove the Time Machine exclusion, unmount, drop our fstab line, restore _<basename> -> SRC;
+    keep the volume.
 
     The volume is deleted only with --delete-volume."""
     require_macos()
@@ -812,6 +841,15 @@ def undo(
     backup = Path(e.get("backup", backup_path(src)))
     vol = vol_from_entry(e)
     ctx = Ctx(dry_run=dry_run)
+    tm_done = False
+
+    def drop_tm_exclusion() -> None:
+        nonlocal tm_done
+        current = apfs.mount_point(vol.dev) if vol else ""
+        if vol and current and not tm_done:
+            apfs.tm_unexclude(ctx, current)  # before unmount/delete; a failure only warns
+            tm_done = True
+
     try:
         if not backup.is_dir():
             if src.is_dir() and not src.is_symlink() and not os.path.ismount(src):
@@ -833,6 +871,7 @@ def undo(
                     )
             if not dry_run and not yes and not typer.confirm(f"Restore {backup} -> {src} and detach volume {name}?"):
                 raise typer.Exit(1)
+            drop_tm_exclusion()
             if vol and mp == str(src):
                 apfs.unmount(ctx, vol)
             text = fstab.read()
@@ -852,6 +891,7 @@ def undo(
                 and not typer.confirm(f"DELETE APFS volume {name} ({vol.dev}) and all data on it?")
             ):
                 raise typer.Exit(1)
+            drop_tm_exclusion()
             apfs.delete_volume(ctx, vol)
             if not dry_run:
                 drop_entry(name)
@@ -869,7 +909,7 @@ def undo(
 
 @app.command()
 def status(dry_run: DryRun = False, json_out: JsonOut = False) -> None:
-    """List volumes this tool manages: mount point, quota use, no_log, indexing, fstab."""
+    """List volumes this tool manages: mount point, quota use, no_log, indexing, Time Machine, fstab."""
     require_macos()
     rows = []
     text = fstab.read()
@@ -888,6 +928,7 @@ def status(dry_run: DryRun = False, json_out: JsonOut = False) -> None:
                 "quota_bytes": v.get("CapacityQuota"),
                 "no_log": apfs.no_log_present(mp) if mp else None,
                 "indexing_off": apfs.indexing_off(mp) if mp else None,
+                "tm_excluded": apfs.tm_excluded(mp) if mp else None,
                 "fstab": bool(fstab.ours(text, e["name"])),
             }
         )
@@ -898,7 +939,7 @@ def status(dry_run: DryRun = False, json_out: JsonOut = False) -> None:
         console.print(f"no managed volumes ({state_path()})")
         return
     t = Table(title=f"managed volumes ({state_path()})")
-    for col in ("name", "src", "mode", "phase", "mount", "used/quota", "no_log", "idx off", "fstab"):
+    for col in ("name", "src", "mode", "phase", "mount", "used/quota", "no_log", "idx off", "Time Machine", "fstab"):
         t.add_column(col)
     for r in rows:
         t.add_row(
@@ -910,6 +951,14 @@ def status(dry_run: DryRun = False, json_out: JsonOut = False) -> None:
             f"{human_bytes(r['used_bytes'])}/{human_bytes(r['quota_bytes'])}",
             str(r["no_log"]),
             str(r["indexing_off"]),
+            tm_label(r["tm_excluded"]),
             str(r["fstab"]),
         )
     console.print(t)
+    for r in rows:
+        if r["tm_excluded"] is False:
+            console.print(
+                f"[yellow]⚠[/yellow] {r['name']} is included in Time Machine backups; fix: "
+                f"{tm_fix_command(r['mount_point'])}",
+                soft_wrap=True,
+            )

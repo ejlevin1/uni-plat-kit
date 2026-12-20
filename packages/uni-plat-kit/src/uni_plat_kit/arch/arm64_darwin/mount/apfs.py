@@ -119,6 +119,22 @@ def indexing_off(mp: str) -> bool | None:
     return None
 
 
+def tm_excluded(path: str) -> bool | None:
+    """``tmutil isexcluded``: True if Time Machine skips ``path``, False if it backs it up, None
+    when tmutil is missing, fails or prints something else."""
+    try:
+        proc = Ctx.ro(["tmutil", "isexcluded", path], timeout=30)
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    if "[Excluded]" in proc.stdout:
+        return True
+    if "[Included]" in proc.stdout:
+        return False
+    return None
+
+
 def dissenter(output: str) -> str:
     """'pid N (name)' from a diskutil 'dissented by PID' message (basename only)."""
     m = re.search(r"dissented by PID (\d+)(?: \(([^)]*)\))?", output)
@@ -207,10 +223,45 @@ def quiet_volume(ctx: Ctx, vol: Vol, owner: InvokingUser) -> None:
     remount(ctx, vol)
 
 
+def _tm_change(ctx: Ctx, verb: str, mp: str, done_msg: str) -> bool:
+    """Run ``tmutil <verb> -v <mp>``; a failure (no tmutil, not permitted) only warns."""
+    argv = ["tmutil", verb, "-v", mp]
+    try:
+        proc = ctx.mut(argv, root=True, check=False)
+    except OSError as exc:
+        ctx.say(f"[yellow]warning:[/yellow] {argv[0]} could not run ({exc}); fix by hand: sudo {' '.join(argv)}")
+        return False
+    if proc is not None and proc.returncode != 0:
+        out = (proc.stdout + proc.stderr).strip()
+        ctx.say(
+            f"[yellow]warning:[/yellow] tmutil {verb} failed (exit {proc.returncode}){': ' + out if out else ''}; "
+            f"the move itself is fine. Fix by hand: sudo {' '.join(argv)}"
+        )
+        return False
+    if proc is not None:
+        ctx.say(f"[green]✓[/green] {done_msg}")
+    return True
+
+
 @requires_root
-def tm_exclude(ctx: Ctx, vol: Vol) -> None:
-    mp = ensure_mounted(ctx, vol)
-    ctx.mut(["tmutil", "addexclusion", "-v", mp], root=True, what="Time Machine exclusion")
+def tm_exclude(ctx: Ctx, mp: str) -> bool:
+    """Exclude the whole volume mounted at ``mp`` from Time Machine (``tmutil addexclusion
+    -v``: sticky, it follows the volume across remounts and mount points). Skips a volume that
+    is already excluded. Never raises on a tmutil failure: it warns and returns False."""
+    if not ctx.dry_run and tm_excluded(mp):
+        ctx.say(f"[green]✓[/green] Time Machine already excludes {mp}")
+        return True
+    return _tm_change(ctx, "addexclusion", mp, f"Time Machine excludes the volume at {mp}")
+
+
+@requires_root
+def tm_unexclude(ctx: Ctx, mp: str) -> bool:
+    """Remove the volume exclusion added by :func:`tm_exclude`. Tolerates it already being gone;
+    a tmutil failure only warns."""
+    if not ctx.dry_run and tm_excluded(mp) is False:
+        ctx.say(f"[green]✓[/green] no Time Machine exclusion on {mp}")
+        return True
+    return _tm_change(ctx, "removeexclusion", mp, f"Time Machine exclusion removed from {mp}")
 
 
 @requires_root

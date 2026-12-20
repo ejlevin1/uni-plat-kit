@@ -9,12 +9,13 @@ from __future__ import annotations
 import json
 import plistlib
 from pathlib import Path
+from typing import Any
 
 import pytest
 import typer
 from typer.testing import CliRunner
 
-from uni_plat_kit_core.privilege import InvokingUser
+from uni_plat_kit_core.privilege import InvokingUser, privileged
 from uni_plat_kit_testing import CommandRecorder, TreeFactory
 
 
@@ -200,3 +201,179 @@ def test_step_volume_reuses_a_created_volume_and_keeps_phase_created(
     assert (vol.dev, vol.uuid) == ("disk3s9", "UUID-1")
     assert command_recorder.mutations == []
     assert load_state()["volumes"]["work-test"]["phase"] == "created"
+
+
+# -- Time Machine exclusion --------------------------------------------------------------------
+@privileged(reason="test: call a @requires_root helper as a privileged command would")
+def _in_privileged(fn: Any, *args: Any) -> Any:
+    return fn(*args)
+
+
+def _volume_list(command_recorder: CommandRecorder, mount_point: Path) -> None:
+    """One managed volume work-test (disk3s9, UUID-1) mounted at ``mount_point``."""
+    vol = {"Name": "work-test", "DeviceIdentifier": "disk3s9", "APFSVolumeUUID": "UUID-1"}
+    command_recorder.respond(
+        ["diskutil", "apfs", "list", "-plist"],
+        stdout=plistlib.dumps({"Containers": [{"ContainerReference": "disk3", "Volumes": [vol]}]}),
+    )
+    command_recorder.respond(
+        ["diskutil", "info", "-plist", "disk3s9"], stdout=plistlib.dumps({"MountPoint": str(mount_point)})
+    )
+
+
+def test_plan_shows_tm_exclusion_after_the_final_mount(
+    fake_user: InvokingUser, fake_disks: CommandRecorder, temp_tree: TreeFactory, state_file: Path
+) -> None:
+    src = temp_tree({"d/f.txt": "hi"}, name="work")
+    res = CliRunner().invoke(_app(), ["volume", "plan", str(src), "--name", "work-test", "--quota", "1g", "--json"])
+    assert res.exit_code == 0, res.output
+    steps = json.loads(res.output)["steps"]
+    tm = f"(root) tmutil addexclusion -v {src}"
+    assert tm in steps
+    fstab_check = max(i for i, s in enumerate(steps) if s.startswith("(root) diskutil mount"))
+    assert steps.index(tm) > fstab_check  # after the last mount, so it lands on the final mount
+    assert fake_disks.mutations == []
+
+
+def test_plan_symlink_mode_excludes_the_volumes_mount(
+    fake_user: InvokingUser, fake_disks: CommandRecorder, temp_tree: TreeFactory, state_file: Path
+) -> None:
+    src = temp_tree({"f": "x"}, name="work")
+    args = ["volume", "plan", str(src), "--name", "work-test", "--quota", "1g", "--mode", "symlink", "--json"]
+    res = CliRunner().invoke(_app(), args)
+    assert "(root) tmutil addexclusion -v /Volumes/work-test" in json.loads(res.output)["steps"]
+
+
+def test_move_dry_run_shows_tm_step_and_no_tm_exclude_skips_it(
+    fake_user: InvokingUser, fake_disks: CommandRecorder, temp_tree: TreeFactory, state_file: Path
+) -> None:
+    src = temp_tree({"f": "x"}, name="work")
+    base = ["volume", "move", str(src), "--name", "work-test", "--quota", "1g", "--dry-run", "--yes"]
+    res = CliRunner().invoke(_app(), base)
+    assert res.exit_code == 0, res.output
+    assert f"[dry-run] $ (root) tmutil addexclusion -v {src}" in res.output
+    res = CliRunner().invoke(_app(), [*base, "--no-tm-exclude"])
+    assert res.exit_code == 0, res.output
+    assert "tmutil" not in res.output
+    assert fake_disks.mutations == []
+
+
+def test_help_shows_tm_exclude_on_by_default() -> None:
+    res = CliRunner().invoke(_app(), ["volume", "move", "--help"], env={"COLUMNS": "200", "NO_COLOR": "1"})
+    assert res.exit_code == 0
+    assert "--tm-exclude" in res.output and "--no-tm-exclude" in res.output
+    assert "default: tm-exclude" in res.output
+
+
+@pytest.mark.parametrize(
+    ("isexcluded", "expect_mutation"),
+    [("[Included]    /x\n", True), ("[Excluded]    /x\n", False), ("", True)],
+)
+def test_tm_exclude_is_idempotent(
+    fake_sudo_user: InvokingUser, command_recorder: CommandRecorder, isexcluded: str, expect_mutation: bool
+) -> None:
+    from uni_plat_kit.arch.arm64_darwin.mount import apfs
+    from uni_plat_kit.lib.common import Ctx
+
+    command_recorder.respond(["tmutil", "isexcluded"], stdout=isexcluded)
+    assert _in_privileged(apfs.tm_exclude, Ctx(quiet=True), "/x") is True
+    assert [list(r.argv) for r in command_recorder.mutations] == (
+        [["tmutil", "addexclusion", "-v", "/x"]] if expect_mutation else []
+    )
+
+
+def test_tm_exclude_failure_only_warns(fake_sudo_user: InvokingUser, command_recorder: CommandRecorder) -> None:
+    from uni_plat_kit.arch.arm64_darwin.mount import apfs
+    from uni_plat_kit.lib.common import Ctx
+
+    command_recorder.respond(["tmutil", "isexcluded"], stdout="[Included]    /x\n")
+    command_recorder.respond(["tmutil", "addexclusion"], stderr="Operation not permitted", returncode=1)
+    said: list[str] = []
+    ctx = Ctx()
+    ctx.say = said.append  # type: ignore[method-assign]
+    assert _in_privileged(apfs.tm_exclude, ctx, "/x") is False  # no StepError: the move goes on
+    assert any("warning" in s and "sudo tmutil addexclusion -v /x" in s for s in said)
+
+
+@pytest.mark.parametrize(
+    ("isexcluded", "expect_mutation"), [("[Excluded]    /x\n", True), ("[Included]    /x\n", False)]
+)
+def test_tm_unexclude_tolerates_a_missing_exclusion(
+    fake_sudo_user: InvokingUser, command_recorder: CommandRecorder, isexcluded: str, expect_mutation: bool
+) -> None:
+    from uni_plat_kit.arch.arm64_darwin.mount import apfs
+    from uni_plat_kit.lib.common import Ctx
+
+    command_recorder.respond(["tmutil", "isexcluded"], stdout=isexcluded)
+    assert _in_privileged(apfs.tm_unexclude, Ctx(quiet=True), "/x") is True
+    assert [list(r.argv) for r in command_recorder.mutations] == (
+        [["tmutil", "removeexclusion", "-v", "/x"]] if expect_mutation else []
+    )
+
+
+def test_undo_dry_run_removes_tm_exclusion_before_unmount(
+    fake_user: InvokingUser, command_recorder: CommandRecorder, temp_tree: TreeFactory, state_file: Path
+) -> None:
+    from uni_plat_kit.arch.arm64_darwin.cmds.volume import save_entry
+    from uni_plat_kit.lib.common import Ctx
+
+    root = temp_tree({"work/f": "x", "_work/f": "x"})
+    src, backup = root / "work", root / "_work"
+    save_entry(Ctx(quiet=True), "work-test", uuid="UUID-1", src=str(src), backup=str(backup), mode="mount")
+    _volume_list(command_recorder, src)
+    res = CliRunner().invoke(_app(), ["volume", "undo", str(src), "--dry-run", "--delete-volume"])
+    assert res.exit_code == 0, res.output
+    out = res.output
+    tm = out.index(f"(root) tmutil removeexclusion -v {src}")
+    assert tm < out.index("(root) diskutil unmount disk3s9") < out.index("(root) diskutil apfs deleteVolume")
+    assert out.count("tmutil removeexclusion") == 1
+    assert command_recorder.mutations == []
+
+
+@pytest.mark.parametrize(
+    ("isexcluded", "mark", "warn"),
+    [("[Excluded]    /v\n", "✓ Time Machine excluded", False), ("[Included]    /v\n", "⚠ Time Machine excluded", True)],
+)
+def test_verify_reports_tm_state(
+    fake_user: InvokingUser,
+    command_recorder: CommandRecorder,
+    temp_tree: TreeFactory,
+    state_file: Path,
+    isexcluded: str,
+    mark: str,
+    warn: bool,
+) -> None:
+    from uni_plat_kit.arch.arm64_darwin.cmds.volume import save_entry
+    from uni_plat_kit.lib.common import Ctx
+
+    root = temp_tree({"vol/.fseventsd/no_log": "", "vol/f": "x"})
+    mp, src = root / "vol", root / "work"
+    src.symlink_to(mp)
+    save_entry(Ctx(quiet=True), "work-test", uuid="UUID-1", src=str(src), backup=str(root / "_work"), mode="symlink")
+    _volume_list(command_recorder, mp)
+    command_recorder.respond(["mdutil", "-s"], stdout=f"{mp}:\n\tIndexing disabled.\n")
+    command_recorder.respond(["tmutil", "isexcluded"], stdout=isexcluded)
+    command_recorder.strict = True
+    res = CliRunner().invoke(_app(), ["volume", "verify", str(src), "--no-content"], env={"COLUMNS": "300"})
+    assert res.exit_code == 0, res.output  # included is a warning, not a failed verify
+    assert mark in res.output
+    assert (f"sudo tmutil addexclusion -v {mp}" in res.output) is warn
+    res = CliRunner().invoke(_app(), ["volume", "verify", str(src), "--no-content", "--json"])
+    tm = next(c for c in json.loads(res.output)["checks"] if c["check"] == "Time Machine excluded")
+    assert tm["ok"] is not warn and tm.get("warn", False) is warn
+
+
+def test_status_reports_tm_state(
+    fake_user: InvokingUser, command_recorder: CommandRecorder, tmp_path: Path, state_file: Path
+) -> None:
+    from uni_plat_kit.arch.arm64_darwin.cmds.volume import save_entry
+    from uni_plat_kit.lib.common import Ctx
+
+    save_entry(Ctx(quiet=True), "work-test", uuid="UUID-1", src=str(tmp_path), mode="symlink")
+    _volume_list(command_recorder, tmp_path)
+    command_recorder.respond(["tmutil", "isexcluded"], stdout=f"[Included]    {tmp_path}\n")
+    res = CliRunner().invoke(_app(), ["volume", "status", "--json"])
+    assert json.loads(res.output)["volumes"][0]["tm_excluded"] is False
+    res = CliRunner().invoke(_app(), ["volume", "status"], env={"COLUMNS": "300"})
+    assert res.exit_code == 0, res.output
+    assert "⚠ included" in res.output and f"sudo tmutil addexclusion -v {tmp_path}" in res.output
