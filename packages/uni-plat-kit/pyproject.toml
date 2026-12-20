@@ -1,0 +1,58 @@
+[project]
+name = "uni-plat-kit"
+dynamic = ["version"]
+description = "Universal Platform Kit CLI: host utilities for build machines (move busy folders onto their own APFS volume with fseventsd logging off, and more)."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "ejlevin1" }]
+keywords = ["macos", "apfs", "fseventsd", "build", "cli", "typer", "sudo"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "Intended Audience :: System Administrators",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: System :: Systems Administration",
+  "Typing :: Typed",
+]
+dependencies = [
+  # Internal pin: compatible range of the core release line (see CONTRIBUTING.md -> Internal dependencies).
+  "uni-plat-kit-core>=0.1,<0.2",
+  "typer>=0.12",
+  "rich>=13",
+  # FSEvents watch probe (volume probe); macOS only.
+  "pyobjc-framework-FSEvents>=10; sys_platform == 'darwin'",
+]
+
+[project.scripts]
+uni-plat-kit = "uni_plat_kit.cli:main"
+upk = "uni_plat_kit.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/ejlevin1/uni-plat-kit"
+Source = "https://github.com/ejlevin1/uni-plat-kit/tree/main/packages/uni-plat-kit"
+Changelog = "https://github.com/ejlevin1/uni-plat-kit/blob/main/packages/uni-plat-kit/CHANGELOG.md"
+Issues = "https://github.com/ejlevin1/uni-plat-kit/issues"
+
+[dependency-groups]
+dev = ["uni-plat-kit-testing"]
+
+[tool.uv.sources]
+uni-plat-kit-core = { workspace = true }
+uni-plat-kit-testing = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/uni_plat_kit/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+# Only the uni_plat_kit package is installed: no top-level lib/cmds/arch in site-packages.
+packages = ["src/uni_plat_kit"]

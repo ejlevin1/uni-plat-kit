@@ -1,0 +1,41 @@
+[project]
+name = "uni-plat-kit-core"
+dynamic = ["version"]
+description = "Stdlib-only building blocks for host tools: platform detection, a sudo privilege model and a dry-run step runner."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "ejlevin1" }]
+keywords = ["platform", "sudo", "privilege", "dry-run", "subprocess", "macos", "linux"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Intended Audience :: System Administrators",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Software Development :: Libraries",
+  "Topic :: System :: Systems Administration",
+  "Typing :: Typed",
+]
+# No runtime dependencies, on purpose: core is stdlib-only.
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/ejlevin1/uni-plat-kit"
+Source = "https://github.com/ejlevin1/uni-plat-kit/tree/main/packages/uni-plat-kit-core"
+Changelog = "https://github.com/ejlevin1/uni-plat-kit/blob/main/packages/uni-plat-kit-core/CHANGELOG.md"
+Issues = "https://github.com/ejlevin1/uni-plat-kit/issues"
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+# The version lives in __init__.py (__version__) and is bumped only by release-please.
+path = "src/uni_plat_kit_core/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/uni_plat_kit_core"]

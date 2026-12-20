@@ -1,0 +1,64 @@
+# Workspace root of Universal Platform Kit (uni-plat-kit). Not a package and never published:
+# it holds the uv workspace, the shared dev tools and the lint/type/test configuration for all
+# members under packages/.
+
+[tool.uv.workspace]
+members = ["packages/*"]
+
+[dependency-groups]
+dev = [
+  # All members, so a plain `uv sync` / `uv run` gives the whole workspace.
+  "uni-plat-kit",
+  "uni-plat-kit-core",
+  "uni-plat-kit-testing",
+  "pytest>=8",
+  "ruff>=0.6",
+  "mypy>=1.13",
+]
+
+[tool.uv.sources]
+uni-plat-kit-core = { workspace = true }
+uni-plat-kit-testing = { workspace = true }
+uni-plat-kit = { workspace = true }
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["packages/*/src", "packages/*/tests", "scripts", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "TID"]
+
+[tool.ruff.lint.flake8-tidy-imports.banned-api]
+# Platform detection lives in exactly one module (uni_plat_kit_core.platforms), for the whole workspace.
+"platform.machine".msg = "read the platform through uni_plat_kit_core.platforms (arch/current_key)"
+"platform.system".msg = "read the platform through uni_plat_kit_core.platforms (os_name/is_macos/is_linux)"
+"platform.uname".msg = "read the platform through uni_plat_kit_core.platforms"
+"platform.platform".msg = "read the platform through uni_plat_kit_core.platforms"
+"platform.processor".msg = "read the platform through uni_plat_kit_core.platforms"
+"sys.platform".msg = "read the platform through uni_plat_kit_core.platforms (os_name/is_macos/is_linux)"
+"os.uname".msg = "read the platform through uni_plat_kit_core.platforms"
+
+[tool.ruff.lint.per-file-ignores]
+# The one module allowed to read the host platform.
+"packages/uni-plat-kit-core/src/uni_plat_kit_core/platforms.py" = ["TID251"]
+
+[tool.pytest.ini_options]
+pythonpath = ["scripts"]  # repo tests import the stdlib scripts as modules
+testpaths = ["tests", "packages/uni-plat-kit-core/tests", "packages/uni-plat-kit-testing/tests", "packages/uni-plat-kit/tests"]
+# importlib: test files in different packages may share a basename.
+addopts = ["--strict-markers", "--import-mode=importlib", "-p", "no:cacheprovider", "-p", "pytester", "-rs"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = [
+  "packages/uni-plat-kit-core/src",
+  "packages/uni-plat-kit-testing/src",
+  "packages/uni-plat-kit/src",
+]
+
+[[tool.mypy.overrides]]
+# pyobjc ships no type stubs; the probe imports it lazily on macOS only.
+module = ["CoreFoundation", "FSEvents", "objc"]
+ignore_missing_imports = true

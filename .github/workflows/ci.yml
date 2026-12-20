@@ -1,0 +1,181 @@
+name: ci
+# Lint, types, tests per package (ubuntu + macOS arm64, Python 3.12-3.14), wheel builds with
+# clean-environment smoke tests, and actionlint. Path filters skip the heavy jobs for packages a
+# change cannot affect; the single `all-checks` job is the one required status check.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      packages: ${{ steps.filter.outputs.packages }}
+      workflows: ${{ steps.filter.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: which packages a change can affect
+        id: filter
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          all=false
+          if [ "$EVENT" = pull_request ]; then
+            files=$(git diff --name-only "$BASE...$HEAD")
+          elif [ "$EVENT" = push ] && [ -n "$BEFORE" ] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            files=$(git diff --name-only "$BEFORE" "$AFTER")
+          else
+            files=""; all=true   # manual run, new branch or unknown base: check everything
+          fi
+          printf 'changed files:\n%s\n' "$files"
+          has() { printf '%s\n' "$files" | grep -Eq "$1"; }
+          # Workspace-wide inputs affect every package.
+          if has '^(pyproject\.toml|uv\.lock|\.python-version|\.github/workflows/ci\.yml|scripts/smoke-wheels\.sh)$'; then all=true; fi
+          core=$all; testing=$all; cli=$all
+          if has '^packages/uni-plat-kit-core/'; then core=true; fi
+          if has '^packages/uni-plat-kit-testing/'; then testing=true; fi
+          if has '^packages/uni-plat-kit/'; then cli=true; fi
+          # Dependents: testing and the CLI depend on core; the CLI's tests use testing.
+          if $core; then testing=true; cli=true; fi
+          if $testing; then cli=true; fi
+          pkgs=()
+          if $core; then pkgs+=('"uni-plat-kit-core"'); fi
+          if $testing; then pkgs+=('"uni-plat-kit-testing"'); fi
+          if $cli; then pkgs+=('"uni-plat-kit"'); fi
+          json="[$(IFS=,; echo "${pkgs[*]-}")]"
+          workflows=false
+          if $all || has '^\.github/workflows/'; then workflows=true; fi
+          echo "packages=$json" >> "$GITHUB_OUTPUT"
+          echo "workflows=$workflows" >> "$GITHUB_OUTPUT"
+          echo "packages to test: $json; workflows changed: $workflows"
+
+  lint:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv run --locked ruff check
+      - run: uv run --locked ruff format --check
+      - name: mypy strict (all three src trees)
+        run: uv run --locked mypy
+      - name: versions, internal pins and the release-please manifest agree
+        run: python3 scripts/check_versions.py
+      - name: the coding-standards skill is well-formed
+        run: python3 scripts/check_skill.py
+      - name: repo-level tests (commit checker, version checker, workspace rules, skill)
+        run: uv run --locked pytest -q tests
+
+  test:
+    needs: changes
+    if: needs.changes.outputs.packages != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        python: ["3.12", "3.13", "3.14"]
+        package: ${{ fromJSON(needs.changes.outputs.packages) }}
+    runs-on: ${{ matrix.os }}
+    env:
+      PKG: ${{ matrix.package }}
+      PY: ${{ matrix.python }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: pytest packages/${{ matrix.package }}
+        shell: bash -o pipefail {0}
+        run: uv run --locked -p "$PY" pytest -q -rs "packages/$PKG/tests" | tee "$RUNNER_TEMP/pytest.txt"
+      - name: macOS-only tests are reported as skipped on Linux (proves the platform skip)
+        if: runner.os == 'Linux' && matrix.package == 'uni-plat-kit'
+        run: grep -E "SKIPPED .*packages/uni-plat-kit/tests/arch/arm64_darwin/.*requires arm64_darwin \(this is x86_64_linux\)" "$RUNNER_TEMP/pytest.txt"
+      - name: the same suite under a simulated Linux (darwin tests skipped, none failing)
+        if: runner.os == 'macOS'
+        shell: bash -o pipefail {0}
+        run: |
+          uv run --locked -p "$PY" pytest -q -rs --simulate-platform x86_64_linux "packages/$PKG/tests" | tee "$RUNNER_TEMP/sim.txt"
+          if [ "$PKG" = uni-plat-kit ]; then
+            grep -E "SKIPPED .*tests/arch/arm64_darwin/.*requires arm64_darwin \(this is x86_64_linux\)" "$RUNNER_TEMP/sim.txt"
+          fi
+
+  build:
+    needs: changes
+    if: needs.changes.outputs.packages != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv build --all-packages --out-dir dist
+      - name: three pure wheels plus three sdists, each wheel holding only its own package
+        run: python3 scripts/check_dist.py dist
+      - name: clean-environment install smoke tests
+        run: scripts/smoke-wheels.sh dist
+      - name: volume group present on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: uvx --isolated --from dist/uni_plat_kit-*.whl --with dist/uni_plat_kit_core-*.whl upk volume --help
+
+  actionlint:
+    needs: changes
+    if: needs.changes.outputs.workflows == 'true'
+    runs-on: ubuntu-latest
+    env:
+      ACTIONLINT_VERSION: "1.7.12"
+      ACTIONLINT_SHA256: "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: install actionlint (checksum pinned)
+        run: |
+          set -euo pipefail
+          f="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          cd "$RUNNER_TEMP"
+          curl -sSfLO "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${f}"
+          echo "${ACTIONLINT_SHA256}  ${f}" | sha256sum -c
+          tar -xzf "$f" actionlint
+      - run: '"$RUNNER_TEMP/actionlint" -color'
+
+  # The one required status check: green when every job above passed or was skipped by the path filter.
+  all-checks:
+    if: always()
+    needs: [changes, lint, test, build, actionlint]
+    runs-on: ubuntu-latest
+    steps:
+      - name: every needed job passed or was skipped
+        env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "job results: $RESULTS"
+          if echo "$RESULTS" | grep -Eq '"(failure|cancelled)"'; then
+            echo "::error::a required job failed or was cancelled"; exit 1
+          fi

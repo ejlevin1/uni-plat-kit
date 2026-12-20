@@ -1,0 +1,33 @@
+# lefthook: the one hook mechanism. Install once per clone with scripts/install-hooks.sh.
+pre-commit:
+  parallel: true
+  commands:
+    public-check:
+      run: scripts/check-public.sh --staged
+    ruff-format:
+      glob: "*.py"
+      run: uv run --locked --quiet ruff format --check {staged_files}
+    ruff-check:
+      glob: "*.py"
+      run: uv run --locked --quiet ruff check {staged_files}
+    versions: # milliseconds; no glob so a version/pin edit anywhere is caught
+      run: python3 scripts/check_versions.py
+    skill:
+      run: python3 scripts/check_skill.py
+    actionlint:
+      glob: ".github/workflows/*.yml"
+      run: if command -v actionlint >/dev/null; then actionlint {staged_files}; else echo "actionlint not installed (brew install actionlint); CI runs it"; fi
+    tests-fast:
+      glob: "*.py"
+      run: uv run --locked --quiet pytest -q -x
+
+pre-push:
+  commands:
+    public-check:
+      run: scripts/check-push.sh
+      use_stdin: true
+
+commit-msg:
+  commands:
+    conventional:
+      run: python3 scripts/check_commit_msg.py {1}

@@ -1,0 +1,49 @@
+[project]
+name = "uni-plat-kit-testing"
+dynamic = ["version"]
+description = "pytest plugin for platform-aware host tools: platform/OS/arch/tool/root markers, folder conventions and fakes for root, sudo, platform and subprocesses."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+authors = [{ name = "ejlevin1" }]
+keywords = ["pytest", "plugin", "platform", "markers", "fixtures", "sudo", "dry-run"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Framework :: Pytest",
+  "Intended Audience :: Developers",
+  "Operating System :: MacOS",
+  "Operating System :: POSIX :: Linux",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Topic :: Software Development :: Testing",
+  "Typing :: Typed",
+]
+dependencies = [
+  # Internal pin: compatible range of the core release line (see CONTRIBUTING.md -> Internal dependencies).
+  "uni-plat-kit-core>=0.1,<0.2",
+  "pytest>=8",
+]
+
+[project.entry-points.pytest11]
+# Auto-loads the plugin; the name equals the import name so `-p uni_plat_kit_testing` does not load it twice.
+uni_plat_kit_testing = "uni_plat_kit_testing.plugin"
+
+[project.urls]
+Homepage = "https://github.com/ejlevin1/uni-plat-kit"
+Source = "https://github.com/ejlevin1/uni-plat-kit/tree/main/packages/uni-plat-kit-testing"
+Changelog = "https://github.com/ejlevin1/uni-plat-kit/blob/main/packages/uni-plat-kit-testing/CHANGELOG.md"
+Issues = "https://github.com/ejlevin1/uni-plat-kit/issues"
+
+[tool.uv.sources]
+uni-plat-kit-core = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.26"]
+build-backend = "hatchling.build"
+
+[tool.hatch.version]
+path = "src/uni_plat_kit_testing/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/uni_plat_kit_testing"]

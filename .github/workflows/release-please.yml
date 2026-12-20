@@ -1,0 +1,55 @@
+name: release-please
+
+# On every push to main, release-please (manifest mode: release-please-config.json +
+# .release-please-manifest.json) keeps ONE release pull request open that bumps each changed
+# package's __version__ and CHANGELOG.md from its Conventional Commits. Merging that PR makes
+# release-please tag each bumped package (<package>-vX.Y.Z) and create its GitHub release; this
+# workflow then dispatches release.yml once per new tag to build, check and attach the files.
+#
+# It authenticates as a GitHub App (vars.RELEASE_APP_ID + secrets.RELEASE_APP_PRIVATE_KEY,
+# docs/repo-settings.md) so that the release PR triggers CI (PRs opened with GITHUB_TOKEN do
+# not) and Actions itself never needs permission to create pull requests. Without the App the
+# job is skipped; releases can still be cut by hand (CONTRIBUTING.md -> Releases).
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
+
+jobs:
+  release-please:
+    if: vars.RELEASE_APP_ID != ''
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write # dispatch release.yml for each new tag
+    steps:
+      - id: app-token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+      - id: rp
+        uses: googleapis/release-please-action@5c625bfb5d1ff62eadeeb3772007f7f66fdcf071 # v4.4.1
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+      - name: build and attach each new release (release.yml, one run per package tag)
+        if: steps.rp.outputs.releases_created == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OUTPUTS: ${{ toJSON(steps.rp.outputs) }}
+        run: |
+          set -euo pipefail
+          for path in $(jq -r '.paths_released | fromjson | .[]' <<<"$OUTPUTS"); do
+            tag=$(jq -r --arg p "$path" '.[$p + "--tag_name"]' <<<"$OUTPUTS")
+            echo "dispatching release.yml for $path ($tag)"
+            gh workflow run release.yml --ref main -f tag="$tag"
+          done

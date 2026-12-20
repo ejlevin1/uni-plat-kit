@@ -1,0 +1,18 @@
+version: 2
+updates:
+  # SHA-pinned actions in .github/workflows/.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "build(deps)"
+  # The uv workspace: one uv.lock at the root covers packages/uni-plat-kit-core,
+  # packages/uni-plat-kit-testing and packages/uni-plat-kit. build(deps) commits never cut a
+  # release by themselves; bump a package's own dependency range with a fix(<scope>) commit.
+  - package-ecosystem: uv
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: "build(deps)"

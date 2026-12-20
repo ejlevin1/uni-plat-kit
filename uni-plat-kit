@@ -1,0 +1,51 @@
+#!/bin/sh
+# uni-plat-kit: optional wrapper to run the Universal Platform Kit CLI from a source checkout
+# (the uv workspace at the repo root; the CLI is the workspace member packages/uni-plat-kit).
+# (An installed tool needs no wrapper: `uv tool install ...`, then `sudo ~/.local/bin/uni-plat-kit ...`.)
+#
+# Lives at the repo root; resolves its own dir (following symlinks) and runs the uv project there.
+# Under sudo (privileged commands such as `volume move`):
+#   - sudo resets PATH, so uv is looked up by absolute path (PATH first, then the invoking
+#     user's ~/.local/bin, ~/.cargo/bin, Homebrew);
+#   - the venv is synced *as the invoking user* (privileges dropped with `sudo -u`), so the
+#     project's .venv and ~/.cache/uv stay owned by the user;
+#   - the venv's console script then runs as root with PYTHONDONTWRITEBYTECODE=1, so no
+#     root-owned __pycache__ lands in the project or the venv.
+set -eu
+
+self="$0"
+while [ -L "$self" ]; do
+    target="$(readlink "$self")"
+    case "$target" in
+        /*) self="$target" ;;
+        *) self="$(dirname "$self")/$target" ;;
+    esac
+done
+dir="$(cd "$(dirname "$self")" && pwd -P)"
+root="$dir"
+UNI_PLAT_KIT_WRAPPER="$dir/$(basename "$self")"
+export UNI_PLAT_KIT_WRAPPER
+
+find_uv() {
+    if command -v uv >/dev/null 2>&1; then command -v uv; return 0; fi
+    home="${1:-$HOME}"
+    for cand in "$home/.local/bin/uv" "$home/.cargo/bin/uv" /opt/homebrew/bin/uv /usr/local/bin/uv; do
+        if [ -x "$cand" ]; then echo "$cand"; return 0; fi
+    done
+    return 1
+}
+
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != "root" ]; then
+    user_home="$(dscl . -read "/Users/$SUDO_USER" NFSHomeDirectory 2>/dev/null | awk '{print $2}')"
+    [ -n "$user_home" ] || user_home="$(eval echo "~$SUDO_USER")"
+    uv_bin="$(find_uv "$user_home")" || { echo "uni-plat-kit: uv not found" >&2; exit 127; }
+    # Sync the venv as the user (drops privileges); quiet, from the lock file.
+    sudo -u "$SUDO_USER" env HOME="$user_home" "$uv_bin" sync --quiet --frozen --no-dev --inexact \
+        --package uni-plat-kit --project "$root" >&2
+    PYTHONDONTWRITEBYTECODE=1
+    export PYTHONDONTWRITEBYTECODE
+    exec "$root/.venv/bin/uni-plat-kit" "$@"
+fi
+
+uv_bin="$(find_uv "$HOME")" || { echo "uni-plat-kit: uv not found (brew install uv)" >&2; exit 127; }
+exec "$uv_bin" run --quiet --frozen --no-dev --package uni-plat-kit --project "$root" uni-plat-kit "$@"
