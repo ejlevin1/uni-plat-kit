@@ -174,3 +174,29 @@ def test_fstab_text_functions() -> None:
     assert fstab.conflicts(base, "AAA", Path("/x"), "work") == ["UUID=AAA none apfs rw,noauto"]
     assert fstab.remove(new, "work") == base
     fstab.validate(new)
+
+
+def test_step_volume_reuses_a_created_volume_and_keeps_phase_created(
+    fake_sudo_user: InvokingUser, command_recorder: CommandRecorder, state_file: Path, tmp_path: Path
+) -> None:
+    """A move that stopped after the volume was created resumes on it: no second addVolume,
+    and the phase stays ``created`` so move_flow still runs quiet_volume (no_log + indexing)."""
+    from uni_plat_kit.arch.arm64_darwin.cmds.volume import Facts, load_state, save_entry, step_volume
+    from uni_plat_kit.lib.common import Ctx
+
+    ctx = Ctx(quiet=True)
+    save_entry(ctx, "work-test", uuid="UUID-1", dev="disk3s9", phase="created")
+    f = Facts(
+        src=tmp_path / "work",
+        backup=tmp_path / "_work",
+        name="work-test",
+        quota_bytes=10**9,
+        quota_arg="1g",
+        mode="mount",
+        container="disk3",
+        existing_volume={"DeviceIdentifier": "disk3s9", "APFSVolumeUUID": "UUID-1", "Name": "work-test"},
+    )
+    vol = step_volume(ctx, f)
+    assert (vol.dev, vol.uuid) == ("disk3s9", "UUID-1")
+    assert command_recorder.mutations == []
+    assert load_state()["volumes"]["work-test"]["phase"] == "created"
