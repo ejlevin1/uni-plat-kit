@@ -117,7 +117,9 @@ Inside a privileged command only the root-only primitives run as root (`diskutil
 and install, and `lsof`, which as root sees every process). Everything else runs as the invoking
 user: `Ctx.mut` without `root=True` spawns children with the user's uid/gid/groups (the `ditto`
 copy, unless `--sudo-copy`); renames, mkdir and symlinks go through `Ctx.act`; the sha256
-verification, the watch probe and state writes run inside `as_invoking_user()`.
+verification, the watch probe and state writes run inside `as_invoking_user()` (it switches
+groups with `initgroups`, never `setgroups(getgroups())`, which fails on macOS for users in more
+than 16 groups).
 
 **Installed tool.** Run the script by its full path under sudo, `sudo ~/.local/bin/upk volume
 move …` (sudo's `PATH` usually lacks `~/.local/bin`); the missing-sudo error prints that line.

@@ -10,6 +10,7 @@ import pwd
 import sys
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -172,3 +173,158 @@ def test_audit_command_decorators_are_configurable(tmp_path: Path) -> None:
 
 def test_core_audits_clean() -> None:
     assert privilege.audit(Path(privilege.__file__).parent) == []
+
+
+# ---------------------------------------------------------------------------------------------
+# as_invoking_user with "real" switching: the id syscalls are faked, nothing really changes
+# ---------------------------------------------------------------------------------------------
+class FakeIds:
+    """Stands in for the process ids and the id syscalls ``as_invoking_user`` uses.
+
+    It models a sudo run on macOS where the user is in more groups than ``setgroups`` takes:
+    ``getgroups()`` returns 17 groups while ``SC_NGROUPS_MAX`` is 16, and ``setgroups`` raises
+    like the real one for a longer list. ``fail`` makes one syscall raise ``OSError``.
+    """
+
+    NGROUPS = 16
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, *, fail: str = "") -> None:
+        self.euid = 0
+        self.egid = 0
+        self.groups: list[int] = list(range(100, 117))  # 17: the dynamic macOS list
+        self.calls: list[tuple[str, object]] = []
+        self.fail = fail
+        for name in ("getuid", "geteuid", "getegid", "getgroups", "seteuid", "setegid", "setgroups", "initgroups"):
+            monkeypatch.setattr(privilege.os, name, getattr(self, name))
+        monkeypatch.setattr(privilege.os, "sysconf", self.sysconf)
+
+    def _call(self, name: str, arg: object) -> None:
+        self.calls.append((name, arg))
+        if self.fail == name:
+            raise OSError(1, f"{name} failed (test)")
+
+    def sysconf(self, name: str) -> int:
+        assert name == "SC_NGROUPS_MAX"
+        return self.NGROUPS
+
+    def getuid(self) -> int:
+        return 0
+
+    def geteuid(self) -> int:
+        return self.euid
+
+    def getegid(self) -> int:
+        return self.egid
+
+    def getgroups(self) -> list[int]:
+        return list(self.groups)
+
+    def setgroups(self, groups: list[int]) -> None:
+        self._call("setgroups", list(groups))
+        if len(groups) > self.NGROUPS:
+            raise ValueError("too many groups")
+        self.groups = list(groups)
+
+    def initgroups(self, name: str, gid: int) -> None:
+        self._call("initgroups", (name, gid))
+
+    def setegid(self, gid: int) -> None:
+        self._call("setegid", gid)
+        if self.euid != 0 and gid != self.egid:
+            raise PermissionError(1, "setegid needs root")
+        self.egid = gid
+
+    def seteuid(self, uid: int) -> None:
+        self._call("seteuid", uid)
+        self.euid = uid
+
+
+def _skip_if_root() -> None:
+    if os.getuid() == 0:
+        pytest.skip("needs a non-root account to stand for the sudo caller")
+
+
+@pytest.mark.parametrize("platform_key", ["arm64_darwin", "x86_64_linux"])
+def test_as_invoking_user_never_hands_setgroups_an_oversized_list(
+    monkeypatch: pytest.MonkeyPatch, fake_platform: Any, platform_key: str
+) -> None:
+    _skip_if_root()
+    fake_platform(platform_key)
+    pw = _as_sudo(monkeypatch)
+    ids = FakeIds(monkeypatch)
+    with privilege.as_invoking_user() as user:
+        assert (ids.euid, ids.egid) == (pw.pw_uid, pw.pw_gid)
+        assert user.uid == pw.pw_uid
+    assert (ids.euid, ids.egid) == (0, 0)
+    assert all(len(arg) <= FakeIds.NGROUPS for name, arg in ids.calls if name == "setgroups" and isinstance(arg, list))
+    assert ids.calls == [
+        ("initgroups", (pw.pw_name, pw.pw_gid)),
+        ("setegid", pw.pw_gid),
+        ("seteuid", pw.pw_uid),
+        ("seteuid", 0),
+        ("setegid", 0),
+        ("initgroups", (pwd.getpwuid(0).pw_name, 0)),
+    ]
+
+
+def test_as_invoking_user_restores_ids_when_the_body_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    _skip_if_root()
+    _as_sudo(monkeypatch)
+    ids = FakeIds(monkeypatch)
+    with pytest.raises(RuntimeError, match="body"), privilege.as_invoking_user():
+        raise RuntimeError("body")
+    assert (ids.euid, ids.egid) == (0, 0)
+
+
+def test_failed_group_restore_raises_only_after_euid_and_egid_are_root(monkeypatch: pytest.MonkeyPatch) -> None:
+    _skip_if_root()
+    pw = _as_sudo(monkeypatch)
+    ids = FakeIds(monkeypatch)
+    real_initgroups = ids.initgroups
+
+    def initgroups(name: str, gid: int) -> None:
+        real_initgroups(name, gid)
+        if gid == 0:  # the restore, not the drop
+            raise OSError(1, "initgroups failed (test)")
+
+    monkeypatch.setattr(privilege.os, "initgroups", initgroups)
+    with pytest.raises(OSError, match="initgroups failed"), privilege.as_invoking_user():
+        assert ids.euid == pw.pw_uid
+    assert (ids.euid, ids.egid) == (0, 0)
+    assert [name for name, _ in ids.calls][-3:] == ["seteuid", "setegid", "initgroups"]
+
+
+def test_failed_euid_restore_still_attempts_every_step(monkeypatch: pytest.MonkeyPatch) -> None:
+    _skip_if_root()
+    _as_sudo(monkeypatch)
+    ids = FakeIds(monkeypatch)
+    with pytest.raises(OSError, match="seteuid failed"), privilege.as_invoking_user():
+        ids.fail = "seteuid"
+        mark = len(ids.calls)
+    # the first error (seteuid) surfaces, but only after egid and groups were attempted too
+    assert [name for name, _ in ids.calls[mark:]] == ["seteuid", "setegid", "initgroups"]
+
+
+@pytest.mark.parametrize("step", ["initgroups", "setegid", "seteuid"])
+def test_failed_drop_puts_root_back_before_raising(monkeypatch: pytest.MonkeyPatch, step: str) -> None:
+    _skip_if_root()
+    _as_sudo(monkeypatch)
+    ids = FakeIds(monkeypatch, fail=step)
+    entered = False
+    with pytest.raises(OSError, match=f"{step} failed"), privilege.as_invoking_user():
+        entered = True
+    assert not entered
+    ids.fail = ""
+    assert (ids.euid, ids.egid) == (0, 0)
+    assert ids.calls[-3:] == [("seteuid", 0), ("setegid", 0), ("initgroups", (pwd.getpwuid(0).pw_name, 0))]
+
+
+def test_ngroups_max_reads_sysconf_with_a_safe_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(privilege.os, "sysconf", lambda name: 16)
+    assert privilege.ngroups_max() == 16
+
+    def broken(name: str) -> int:
+        raise ValueError(name)
+
+    monkeypatch.setattr(privilege.os, "sysconf", broken)
+    assert privilege.ngroups_max() == 16

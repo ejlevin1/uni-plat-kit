@@ -265,7 +265,7 @@ class Ctx:
             run_as = RunAs(
                 uid=u.uid,
                 gid=u.gid,
-                groups=tuple(u.groups[:16]),
+                groups=tuple(u.groups[: privilege.ngroups_max()]),  # setgroups(2) limit
                 env={**os.environ, "HOME": str(u.home), "USER": u.name, "LOGNAME": u.name},
             )
         proc = execute(ExecRequest(args, mutating=True, root=root, run_as=run_as))

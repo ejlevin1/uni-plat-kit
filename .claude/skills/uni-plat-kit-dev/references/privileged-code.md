@@ -44,6 +44,24 @@ def tune(dry_run: DryRun = False) -> None:
   never from `HOME` or `SUDO_USER` alone.
 - Never call `Ctx.mut` inside `as_invoking_user()` (it refuses: it would spawn with a dropped
   euid but root real uid).
+
+## Supplementary groups (the macOS `setgroups` trap)
+
+- **Never save `os.getgroups()` and hand it back to `os.setgroups()`.** On macOS `getgroups()`
+  reports the *dynamic* group membership, which can be longer than `setgroups(2)` accepts
+  (`kern.ngroups`, 16): a user in 17 groups gets `ValueError: too many groups`. It is also not
+  what `setgroups` set, so it is no round trip even when it fits.
+- `as_invoking_user()` switches groups with `os.initgroups(user, gid)` and restores them with
+  `os.initgroups(<root>, egid)`, the way `login` and `sudo` do. macOS resolves more than 16
+  groups dynamically after `initgroups`; root ends up with its standard groups, which is what
+  `sudo` started the command with (unless sudoers sets `preserve_groups`).
+- Restore order is euid → egid → groups. Every step is attempted and the first error is raised
+  only afterwards, so a failed restore never leaves the process half-switched. A failed drop
+  restores root before it raises.
+- Any group list passed to `setgroups` (also `subprocess`'s `extra_groups`, as `Ctx.mut` does for
+  children) is clamped to `privilege.ngroups_max()` (`SC_NGROUPS_MAX`). Never hard-code 16.
+- Tests fake the id syscalls (`os.seteuid`, `os.initgroups`, `os.getgroups` …) on
+  `privilege.os`; see `FakeIds` in core's `tests/test_privilege.py`.
 - Root-owned files must not land in the project, `.venv` or `~/.cache/uv`: the checkout wrapper
   syncs as the user and runs with `PYTHONDONTWRITEBYTECODE=1`.
 

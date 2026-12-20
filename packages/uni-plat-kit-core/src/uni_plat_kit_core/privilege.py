@@ -62,6 +62,7 @@ __all__ = [
     "invoking_user",
     "is_root",
     "is_simulated",
+    "ngroups_max",
     "privilege_reason",
     "privileged",
     "real_uid",
@@ -186,27 +187,78 @@ def invoking_user() -> InvokingUser:
     return InvokingUser(pw.pw_name, pw.pw_uid, gid, Path(pw.pw_dir))
 
 
+def ngroups_max() -> int:
+    """How many supplementary groups ``setgroups(2)`` accepts (``SC_NGROUPS_MAX``; 16 on macOS).
+
+    Anything that hands a group list to ``setgroups`` (directly or through
+    ``subprocess``'s ``extra_groups``) must clamp to this: on macOS ``getgroups()`` and
+    ``getgrouplist()`` can return more groups than ``setgroups`` takes (dynamic group
+    membership), and ``setgroups`` then fails with ``ValueError: too many groups``.
+    """
+    try:
+        limit = os.sysconf("SC_NGROUPS_MAX")
+    except (ValueError, OSError):
+        limit = -1
+    return limit if limit > 0 else 16
+
+
+def _restore_root(egid: int, root_name: str) -> None:
+    """Put euid 0, ``egid`` and root's groups back, in that order, attempting every step.
+
+    euid comes first because the other two need it. Every step is tried even if an earlier
+    one failed, and the first error is raised only after all attempts, so a failing group
+    restore can never leave the process with a dropped euid/egid.
+    """
+    first: BaseException | None = None
+    steps: tuple[Callable[[], None], ...] = (
+        lambda: os.seteuid(0),
+        lambda: os.setegid(egid),
+        lambda: os.initgroups(root_name, egid),
+    )
+    for step in steps:
+        try:
+            step()
+        except (OSError, ValueError) as exc:
+            first = first or exc
+    if first is not None:
+        raise first
+
+
 @contextmanager
 def as_invoking_user() -> Iterator[InvokingUser]:
     """Drop the effective uid/gid to the invoking user for the block, then restore root.
 
     A no-op when not root, when the invoking user is root, under :func:`simulate_identity`,
     and when already dropped (nested use).
+
+    Groups are switched with ``initgroups(3)``, never by saving ``getgroups()`` and handing it
+    back to ``setgroups()``: on macOS ``getgroups()`` reports the dynamic membership list,
+    which can be longer than ``setgroups`` accepts (``ValueError: too many groups``) and is
+    not what ``setgroups`` set anyway. ``initgroups`` is what ``login`` and ``sudo`` use: the
+    block gets the user's full group set (macOS resolves more than 16 dynamically) and the
+    restore gives root its standard groups from the group database, which is also what
+    ``sudo`` started the command with (unless sudoers sets ``preserve_groups``).
+
+    Restore order is euid, egid, groups; every step is attempted and an error is re-raised
+    only afterwards, so the process is never left half-switched.
     """
     user = invoking_user()
     if not is_root() or user.uid == 0 or is_simulated():
         yield user
         return
-    saved_groups = os.getgroups()
-    os.setgroups(user.groups[:16])  # macOS setgroups(2) limit
-    os.setegid(user.gid)
-    os.seteuid(user.uid)
+    saved_egid = os.getegid()
+    root_name = pwd.getpwuid(0).pw_name
+    try:
+        os.initgroups(user.name, user.gid)
+        os.setegid(user.gid)
+        os.seteuid(user.uid)
+    except BaseException:
+        _restore_root(saved_egid, root_name)
+        raise
     try:
         yield user
     finally:
-        os.seteuid(0)
-        os.setegid(0)
-        os.setgroups(saved_groups)
+        _restore_root(saved_egid, root_name)
 
 
 # ---------------------------------------------------------------------------------------------

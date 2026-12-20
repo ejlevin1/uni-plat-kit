@@ -141,3 +141,17 @@ def test_plain_output_format(capsys: pytest.CaptureFixture[str]) -> None:
 def test_which() -> None:
     assert run.which("sh") is not None
     assert run.which("uni-plat-kit-no-such-program") is None
+
+
+def test_mut_clamps_child_groups_to_ngroups_max(monkeypatch: pytest.MonkeyPatch) -> None:
+    pw = pwd.getpwuid(os.getuid())
+    monkeypatch.setenv("SUDO_USER", pw.pw_name)
+    monkeypatch.setenv("SUDO_UID", str(pw.pw_uid))
+    monkeypatch.setenv("SUDO_GID", str(pw.pw_gid))
+    monkeypatch.setattr(privilege.os, "getgrouplist", lambda name, gid: list(range(100, 117)))  # 17 groups
+    monkeypatch.setattr(privilege.os, "sysconf", lambda name: 16)
+    fake = Fake()
+    with privilege.simulate_identity(uid=0), run.use_executor(fake):
+        Ctx(quiet=True).mut(["ditto", "a", "b"])
+    (req,) = fake.requests
+    assert req.run_as is not None and len(req.run_as.groups) == 16
