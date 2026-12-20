@@ -175,8 +175,12 @@ release by hand after the first green CI on main (release-please picks up from t
 ```sh
 git switch main && git pull --ff-only
 for p in uni-plat-kit-core uni-plat-kit-testing uni-plat-kit; do git tag -a "$p-v0.1.0" -m "$p v0.1.0"; done
-git push origin uni-plat-kit-core-v0.1.0 uni-plat-kit-testing-v0.1.0 uni-plat-kit-v0.1.0
+git push origin uni-plat-kit-core-v0.1.0      # wait for its release run (and PyPI) to succeed, then
+git push origin uni-plat-kit-testing-v0.1.0   # the dependents, so PyPI never serves one whose core is missing
+git push origin uni-plat-kit-v0.1.0
 ```
+
+The 0.1.0 releases were cut this way on 2026-12-20; later releases go through release-please.
 
 Each pushed tag runs the `release` workflow for its package (it creates the GitHub release from the
 package's CHANGELOG section). A failed release run can be repeated with *Run workflow* on `release`

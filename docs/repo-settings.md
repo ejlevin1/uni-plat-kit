@@ -141,8 +141,13 @@ environment**: PyPI allows only one pending publisher per (repository, workflow,
 The `release` workflow builds and uploads only the tagged package, so each run uses exactly one environment
 and one publisher.
 
-> **Status 2026-12-20:** all three pending publishers exist on PyPI with the environments above (the earlier shared-`pypi`
-> publisher was removed). Names are not reserved until the first upload; all three were still free (PyPI 404).
+> **Status 2026-12-20: published.** `uni-plat-kit-core` 0.1.0, `uni-plat-kit-testing` 0.1.0 and `uni-plat-kit`
+> 0.1.0 are on PyPI (https://pypi.org/project/uni-plat-kit-core/, https://pypi.org/project/uni-plat-kit-testing/,
+> https://pypi.org/project/uni-plat-kit/), uploaded by `release.yml` through the three trusted publishers and
+> environments above, from tags pushed by hand in dependency order (core, then testing, then the CLI). The
+> publishers are now active (no longer pending), so the names are taken. release-please, once its App is set up,
+> starts from these tags and the manifest (0.1.0): a `fix` proposes 0.1.1 and a `feat` 0.2.0
+> (`bump-minor-pre-major`).
 
 ## 8. Checklist
 
@@ -154,6 +159,6 @@ and one publisher.
 - [ ] tag ruleset for the three package tag patterns (App + admins may bypass)
 - [ ] private vulnerability reporting, Dependabot alerts + security updates, secret scanning + push protection
 - [ ] README placeholder note removed
-- [ ] (optional) three PyPI trusted publishers + three `pypi-<package>` environments + `PUBLISH_PYPI=true`
-- [ ] first releases `uni-plat-kit-core-v0.1.0`, `uni-plat-kit-testing-v0.1.0`, `uni-plat-kit-v0.1.0`
+- [x] (optional) three PyPI trusted publishers + three `pypi-<package>` environments + `PUBLISH_PYPI=true`
+- [x] first releases `uni-plat-kit-core-v0.1.0`, `uni-plat-kit-testing-v0.1.0`, `uni-plat-kit-v0.1.0`
       tagged per CONTRIBUTING.md → Releases
