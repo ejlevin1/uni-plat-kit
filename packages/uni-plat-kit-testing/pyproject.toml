@@ -39,7 +39,7 @@ Issues = "https://github.com/ejlevin1/uni-plat-kit/issues"
 uni-plat-kit-core = { workspace = true }
 
 [build-system]
-requires = ["hatchling>=1.26"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.version]

@@ -30,7 +30,7 @@ Changelog = "https://github.com/ejlevin1/uni-plat-kit/blob/main/packages/uni-pla
 Issues = "https://github.com/ejlevin1/uni-plat-kit/issues"
 
 [build-system]
-requires = ["hatchling>=1.26"]
+requires = ["hatchling>=1.33.0"]
 build-backend = "hatchling.build"
 
 [tool.hatch.version]
