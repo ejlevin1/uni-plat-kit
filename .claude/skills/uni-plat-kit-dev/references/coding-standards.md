@@ -4,7 +4,9 @@
 
 - **mypy strict** on all three `src/` trees (`uv run mypy`). No `Any` leaks in public
   signatures unless the data really is untyped (plists, JSON). *Why:* the packages ship
-  `py.typed`; consumers type-check against them.
+  `py.typed`; consumers type-check against them. mypy runs as `platform = "darwin"` on every
+  host (darwin-only APIs live in `arch/*_darwin`); CI adds a `--platform linux` pass over the
+  rest (ci.yml lint job), so code outside `arch/` must type-check on both.
 - `from __future__ import annotations` at the top of every module; Python ≥ 3.12 syntax
   (PEP 695 generics, `X | None`).
 - **Public API** = names in `__all__`. Every public function/class has a docstring saying what

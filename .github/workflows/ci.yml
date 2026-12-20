@@ -79,8 +79,13 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv run --locked ruff check
       - run: uv run --locked ruff format --check
-      - name: mypy strict (all three src trees)
+      - name: mypy strict (all three src trees, as macOS; see [tool.mypy] platform)
         run: uv run --locked mypy
+      - name: mypy strict as Linux (everything outside the arch/*_darwin trees)
+        run: >-
+          uv run --locked mypy --platform linux --follow-imports=silent
+          --exclude '/arch/[^/]+_darwin/'
+          packages/uni-plat-kit-core/src packages/uni-plat-kit-testing/src packages/uni-plat-kit/src
       - name: versions, internal pins and the release-please manifest agree
         run: python3 scripts/check_versions.py
       - name: the coding-standards skill is well-formed

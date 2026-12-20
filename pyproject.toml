@@ -51,6 +51,11 @@ addopts = ["--strict-markers", "--import-mode=importlib", "-p", "no:cacheprovide
 
 [tool.mypy]
 python_version = "3.12"
+# Type-check as macOS on every host: the arch/*_darwin trees use darwin-only stdlib APIs
+# (select.kqueue, os.O_EVTONLY), and mypy picks the platform per run, not per module, so this
+# keeps `uv run mypy` identical on Linux and macOS. CI adds a Linux pass over everything outside
+# arch/*_darwin (ci.yml lint job); a future arch/*_linux tree goes in that pass.
+platform = "darwin"
 strict = true
 files = [
   "packages/uni-plat-kit-core/src",
