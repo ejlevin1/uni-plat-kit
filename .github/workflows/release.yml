@@ -7,8 +7,9 @@ name: release
 # from the package's __version__ at the tag; then only that package's sdist + wheel are built,
 # checked against the tag, smoke-tested and attached to the package's GitHub release.
 # PyPI (Trusted Publishing, OIDC, no token) runs only when the repository variable PUBLISH_PYPI
-# is 'true' and the 'pypi' environment + a PyPI trusted publisher per package exist
-# (docs/repo-settings.md).
+# is 'true' and, per package, the GitHub environment 'pypi-<package>' and a PyPI trusted publisher
+# for that environment exist (docs/repo-settings.md). One environment per package because PyPI allows
+# only one pending publisher per (repository, workflow, environment).
 on:
   push:
     tags:
@@ -120,7 +121,7 @@ jobs:
     if: vars.PUBLISH_PYPI == 'true'
     runs-on: ubuntu-latest
     environment:
-      name: pypi
+      name: pypi-${{ needs.build.outputs.package }}
       url: https://pypi.org/project/${{ needs.build.outputs.package }}/${{ needs.build.outputs.version }}/
     permissions:
       id-token: write

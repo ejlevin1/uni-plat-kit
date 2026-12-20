@@ -115,30 +115,35 @@ JSON
 ## 7. Releases and PyPI (optional)
 
 GitHub releases work with no extra setup (beyond the App for automatic release PRs). To also publish to PyPI
-with Trusted Publishing (no token), each package needs its own trusted publisher; one GitHub environment
-serves all three:
+with Trusted Publishing (no token), each package needs its own trusted publisher **and its own GitHub
+environment**: PyPI allows only one pending publisher per (repository, workflow, environment), and the
+`publish-pypi` job deploys to `pypi-<package>`.
 
-1. On PyPI (Account → Publishing → Add a new pending publisher), add **three** pending trusted publishers,
-   one per project, all with owner `ejlevin1`, repository `uni-plat-kit`, workflow `release.yml`,
-   environment `pypi`:
+1. On PyPI (Account → Publishing → Add a new pending publisher → GitHub), add **three** pending trusted
+   publishers, all with owner `ejlevin1`, repository `uni-plat-kit`, workflow `release.yml`:
 
-   | PyPI project | built from | release tag |
-   |---|---|---|
-   | `uni-plat-kit-core` | `packages/uni-plat-kit-core` | `uni-plat-kit-core-vX.Y.Z` |
-   | `uni-plat-kit-testing` | `packages/uni-plat-kit-testing` | `uni-plat-kit-testing-vX.Y.Z` |
-   | `uni-plat-kit` | `packages/uni-plat-kit` | `uni-plat-kit-vX.Y.Z` |
+   | PyPI project | environment | built from | release tag |
+   |---|---|---|---|
+   | `uni-plat-kit-core` | `pypi-uni-plat-kit-core` | `packages/uni-plat-kit-core` | `uni-plat-kit-core-vX.Y.Z` |
+   | `uni-plat-kit-testing` | `pypi-uni-plat-kit-testing` | `packages/uni-plat-kit-testing` | `uni-plat-kit-testing-vX.Y.Z` |
+   | `uni-plat-kit` | `pypi-uni-plat-kit` | `packages/uni-plat-kit` | `uni-plat-kit-vX.Y.Z` |
 
-   Check the names are free on PyPI first. Publish core first (the others depend on it): tag/merge so
-   `uni-plat-kit-core` is released before or together with its dependents.
-2. In GitHub, create the environment `pypi` (Settings → Environments). No required reviewers needed; add
-   deployment tag rules `uni-plat-kit-core-v*`, `uni-plat-kit-testing-v*` and `uni-plat-kit-v*` (and allow
-   the `main` branch only if you dispatch from it: release-please dispatches `release.yml` on `main` with the
-   tag as input, so add a deployment **branch** rule `main` too).
+   A pending publisher does **not** reserve the project name; only the first upload does. Check the names are
+   free on PyPI first. Publish core first (the others depend on it): tag/merge so `uni-plat-kit-core` is
+   released before or together with its dependents.
+2. In GitHub (Settings → Environments), create the three environments above. No required reviewers needed.
+   Give each a deployment **tag** rule for its own package (`uni-plat-kit-core-v*`, `uni-plat-kit-testing-v*`,
+   `uni-plat-kit-v*`) and a deployment **branch** rule `main` (release-please dispatches `release.yml` on
+   `main` with the tag as input).
 3. Set the repository variable `PUBLISH_PYPI=true`:
    `gh variable set PUBLISH_PYPI --body true --repo ejlevin1/uni-plat-kit`.
 
-The `release` workflow builds and uploads only the tagged package, so each run uses exactly one of the
-three publishers.
+The `release` workflow builds and uploads only the tagged package, so each run uses exactly one environment
+and one publisher.
+
+> **Status 2026-12-20:** a first attempt with one shared `pypi` environment added only `uni-plat-kit-core`
+> (env `pypi`); PyPI refused the second. Switched to one environment per package (this section); the
+> pending publishers are being re-created to match. All three names were still free (PyPI 404) on 2026-12-20.
 
 ## 8. Checklist
 
@@ -150,6 +155,6 @@ three publishers.
 - [ ] tag ruleset for the three package tag patterns (App + admins may bypass)
 - [ ] private vulnerability reporting, Dependabot alerts + security updates, secret scanning + push protection
 - [ ] README placeholder note removed
-- [ ] (optional) three PyPI trusted publishers + `pypi` environment + `PUBLISH_PYPI=true`
+- [ ] (optional) three PyPI trusted publishers + three `pypi-<package>` environments + `PUBLISH_PYPI=true`
 - [ ] first releases `uni-plat-kit-core-v0.1.0`, `uni-plat-kit-testing-v0.1.0`, `uni-plat-kit-v0.1.0`
       tagged per CONTRIBUTING.md → Releases
