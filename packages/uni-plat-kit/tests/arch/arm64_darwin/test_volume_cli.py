@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import plistlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -259,10 +260,11 @@ def test_move_dry_run_shows_tm_step_and_no_tm_exclude_skips_it(
 
 
 def test_help_shows_tm_exclude_on_by_default() -> None:
-    res = CliRunner().invoke(_app(), ["volume", "move", "--help"], env={"COLUMNS": "200", "NO_COLOR": "1"})
+    res = CliRunner().invoke(_app(), ["volume", "move", "--help"], env={"COLUMNS": "200"})
     assert res.exit_code == 0
-    assert "--tm-exclude" in res.output and "--no-tm-exclude" in res.output
-    assert "default: tm-exclude" in res.output
+    text = re.sub(r"\x1b\[[0-9;]*m", "", res.output)  # CI may force colour (FORCE_COLOR)
+    assert "--tm-exclude" in text and "--no-tm-exclude" in text
+    assert "default: tm-exclude" in text
 
 
 @pytest.mark.parametrize(
